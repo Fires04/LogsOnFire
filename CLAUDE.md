@@ -84,6 +84,15 @@ only ever asks the connected agent over `/ws/agent` and waits for a reply.
   (bridging aiosqlite's worker thread back via `greenlet`) hangs completely
   on startup. Verified directly, not a hypothetical.
 
+- **uvicorn's `proxy_headers` must stay `False`.** The real client IP (login
+  log, login rate limit) is resolved by `fireauth.realip` from
+  `FIREAUTH_TRUSTED_PROXIES`. `forwarded_allow_ips="*"` used to be set here
+  and made the logged IP spoofable: uvicorn overwrites the TCP peer with the
+  leftmost `X-Forwarded-For` entry before FireAuth sees it. Use
+  `fireauth.client_ip(request)`, never `request.client.host`. In compose,
+  an *empty* `FIREAUTH_TRUSTED_PROXIES` means "trust nothing", hence the
+  explicit default there. Regression tests: `backend/tests/test_real_ip.py`.
+
 - **journalctl needs `stdbuf -oL`.** `journalctl --follow` fully
   block-buffers its own stdout whenever it isn't a tty (always true for a
   subprocess pipe) — without forcing line buffering, freshly-logged lines

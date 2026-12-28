@@ -9,10 +9,10 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from fireauth.realip import default_trusted
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.routes import agent_install, agents, auth, dashboards, log_sources, saved_filters, ws_agent, ws_logs
 from app.bootstrap import bootstrap
@@ -38,6 +38,9 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    # Parse FIREAUTH_TRUSTED_PROXIES now, so a typo fails at startup instead
+    # of as a 500 on the first login.
+    default_trusted()
     app = FastAPI(title="LogsOnFire", lifespan=lifespan)
 
     app.state.limiter = limiter
@@ -53,10 +56,6 @@ def create_app() -> FastAPI:
         return JSONResponse({"detail": "Internal server error"}, status_code=500)
 
     app.add_middleware(CsrfMiddleware)
-    if settings.trusted_proxy:
-        # Only used to sanity-check Host headers; X-Forwarded-* trust for
-        # scheme/cookies is handled by running uvicorn with --proxy-headers.
-        app.add_middleware(TrustedHostMiddleware, allowed_hosts=["*"])
     if settings.oidc_enabled:
         # authlib's Starlette OAuth client needs *some* SessionMiddleware to
         # stash the OAuth state/nonce across the redirect round-trip — this

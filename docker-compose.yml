@@ -22,9 +22,9 @@ services:
       # If unset, a random password is generated and printed once to the
       # container logs on first boot — `docker compose logs logsonfire`.
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      # Set to true only when running behind a TLS-terminating reverse proxy
-      # (nginx/Traefik/Caddy) that sets X-Forwarded-Proto/X-Forwarded-For.
-      TRUSTED_PROXY: ${TRUSTED_PROXY:-false}
+      # Proxies whose X-Forwarded-For/CF-Connecting-IP headers are believed
+      # when working out the real client IP. See .env.example.
+      FIREAUTH_TRUSTED_PROXIES: ${FIREAUTH_TRUSTED_PROXIES:-private,cloudflare}
       # Optional Authentik/OIDC login, bolted onto the password login above
       # as an *additional* path — leave all four unset/blank and OIDC stays
       # off entirely (password login is unaffected either way). See README.

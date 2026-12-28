@@ -39,9 +39,6 @@ class Settings(BaseSettings):
     admin_email: str = "admin@example.com"
     admin_password: str = ""  # if empty, a random password is generated and printed once
 
-    # Reverse proxy
-    trusted_proxy: bool = False
-
     # Log tailing
     log_buffer_max_lines: int = 20000  # ring buffer cap per tailed file (10k-25k recommended)
 
