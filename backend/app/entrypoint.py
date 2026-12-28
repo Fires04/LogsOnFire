@@ -14,18 +14,18 @@ from __future__ import annotations
 
 import uvicorn
 
-from app.config import get_settings
-
 
 def main() -> None:
-    settings = get_settings()
     uvicorn.run(
         "app.main:app",
         host="0.0.0.0",
         port=8000,
         loop="asyncio",
-        proxy_headers=settings.trusted_proxy,
-        forwarded_allow_ips="*" if settings.trusted_proxy else None,
+        # Never enable this (least of all with forwarded_allow_ips="*"):
+        # uvicorn would replace the TCP peer with a spoofable X-Forwarded-For
+        # entry before fireauth.realip, which resolves the real client IP
+        # through FIREAUTH_TRUSTED_PROXIES, gets to see it.
+        proxy_headers=False,
     )
 
 

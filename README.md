@@ -72,9 +72,10 @@ Once the agent shows **online** on the Agents page, add a log source to it
 and click "View live".
 
 For production, put Logs On Fire behind a TLS-terminating reverse proxy
-(nginx/Traefik/Caddy) and set `TRUSTED_PROXY=true` in `.env` so it trusts
-that proxy's `X-Forwarded-Proto`/`X-Forwarded-For` headers; use `wss://`
-for the agent's `--server` in that case. Without a proxy in front,
+(nginx/Traefik/Caddy) and set `FIREAUTH_TRUSTED_PROXIES` in `.env` to that
+proxy's IP, so the login log and login rate limit see the real client IP
+from its `X-Forwarded-For` header; use `wss://` for the agent's `--server`
+in that case. Without a proxy in front,
 `ENV=production` cookies require HTTPS — for local/direct HTTP access use
 `ENV=development` instead.
 
@@ -111,7 +112,7 @@ All configuration is environment variables (see `.env.example` for Docker,
 | `JWT_SECRET` | *(none)* | signs dashboard-user session tokens — `openssl rand -base64 48` |
 | `ADMIN_EMAIL` | `admin@example.com` | seeded on first boot only |
 | `ADMIN_PASSWORD` | *(random, printed once)* | seeded on first boot only |
-| `TRUSTED_PROXY` | `false` | set `true` only behind a TLS-terminating reverse proxy |
+| `FIREAUTH_TRUSTED_PROXIES` | `private,cloudflare` | reverse proxies whose `X-Forwarded-For`/`CF-Connecting-IP` is believed: comma-separated IPs/CIDRs, `private`, `cloudflare`, or `none`. Must be a real environment variable (not read from `backend/.env`). Replaces the former `TRUSTED_PROXY`, which is now ignored |
 | `LOG_BUFFER_MAX_LINES` | `20000` | backfill/grep-corpus size per tailed file (10k–25k recommended) |
 | `ACCESS_TOKEN_TTL_MINUTES` | `15` | dashboard-user session access token lifetime |
 | `REFRESH_TOKEN_TTL_DAYS` | `7` | dashboard-user session refresh token lifetime |

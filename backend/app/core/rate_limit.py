@@ -6,7 +6,9 @@ app factory that wires everything together.
 """
 from __future__ import annotations
 
+from fireauth import client_ip
 from slowapi import Limiter
-from slowapi.util import get_remote_address
 
-limiter = Limiter(key_func=get_remote_address)
+# Not slowapi's get_remote_address: behind a reverse proxy that is the
+# proxy's own IP for everyone, i.e. one global limit shared by all clients.
+limiter = Limiter(key_func=client_ip)
