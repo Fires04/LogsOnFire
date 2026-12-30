@@ -111,3 +111,9 @@ async def test_run_grep_shell_injection_attempt_is_treated_as_literal_pattern():
     assert error is None
     assert len(results) == 1
     assert "$(id)" in results[0].text
+
+
+async def test_nul_byte_in_buffer_does_not_hide_matches():
+    results, error = await run_grep(["a foo", "b\0 foo", "c bar"], "foo")
+    assert error is None
+    assert [r.text for r in results] == ["a foo", "b\0 foo"]

@@ -145,7 +145,9 @@ async def run_grep(lines: list[str], expression: str, *, timeout: float = GREP_T
     except GrepExpressionError as exc:
         return [], str(exc)
 
-    argv: list[str] = ["grep", "-n", "--color=never"]
+    # --text: one NUL byte anywhere in the buffer (container output has them)
+    # makes grep treat it all as binary and print no matching lines.
+    argv: list[str] = ["grep", "-n", "--color=never", "--text"]
     for flag, value in flags:
         argv.append(flag)
         if value is not None:
