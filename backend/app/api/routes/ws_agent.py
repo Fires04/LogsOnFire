@@ -46,7 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.heartbeat import HeartbeatMonitor, HeartbeatTimeout
 from app.agents.registry import get_agent_registry
-from app.agents.service import mark_connected, mark_disconnected, mark_heartbeat
+from app.agents.service import attach_connection, mark_connected, mark_disconnected, mark_heartbeat
 from app.database import get_db
 from app.models.agent import Agent
 from app.security.agent_tokens import hash_token
@@ -77,7 +77,7 @@ async def ws_agent(websocket: WebSocket, db: AsyncSession = Depends(get_db)) -> 
     await websocket.accept()
     registry = get_agent_registry()
     manager = get_tail_manager()
-    registry.attach(agent.id, websocket)
+    revoked = attach_connection(agent.id, websocket)
     await mark_connected(db, agent, agent_version=None)
     logger.info("agent %s (%s) connected", agent.id, agent.name)
 
@@ -118,9 +118,12 @@ async def ws_agent(websocket: WebSocket, db: AsyncSession = Depends(get_db)) -> 
 
     read_task = asyncio.create_task(read_loop(), name=f"ws-agent-read:{agent.id}")
     heartbeat_task = asyncio.create_task(monitor.run(), name=f"ws-agent-heartbeat:{agent.id}")
+    revoked_task = asyncio.create_task(revoked.wait(), name=f"ws-agent-revoked:{agent.id}")
 
     try:
-        done, pending = await asyncio.wait({read_task, heartbeat_task}, return_when=asyncio.FIRST_COMPLETED)
+        done, pending = await asyncio.wait(
+            {read_task, heartbeat_task, revoked_task}, return_when=asyncio.FIRST_COMPLETED
+        )
         for task in pending:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -134,5 +137,9 @@ async def ws_agent(websocket: WebSocket, db: AsyncSession = Depends(get_db)) -> 
             elif exc is not None and not isinstance(exc, WebSocketDisconnect):
                 logger.warning("agent %s connection ended with error: %s", agent.id, exc)
     finally:
-        await mark_disconnected(db, agent)
+        await mark_disconnected(db, agent, websocket)
         logger.info("agent %s (%s) disconnected", agent.id, agent.name)
+        if revoked.is_set():
+            # Last, because closing a dead peer can block until it times out.
+            with contextlib.suppress(Exception):
+                await websocket.close(code=4401)

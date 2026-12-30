@@ -33,22 +33,50 @@ class AgentTimeoutError(Exception):
 class _Connection:
     websocket: WebSocket
     pending: dict[str, asyncio.Future] = field(default_factory=dict)
+    # Set when this connection must end: a newer one replaced it, or its
+    # token was revoked. ws_agent.py waits on it and closes the socket.
+    revoked: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def fail_pending(self) -> None:
+        for fut in self.pending.values():
+            if not fut.done():
+                fut.set_exception(AgentOfflineError("agent disconnected"))
 
 
 class AgentConnectionRegistry:
     def __init__(self) -> None:
         self._connections: dict[str, _Connection] = {}
 
-    def attach(self, agent_id: str, websocket: WebSocket) -> None:
-        self._connections[agent_id] = _Connection(websocket=websocket)
+    def attach(self, agent_id: str, websocket: WebSocket) -> asyncio.Event:
+        """Makes `websocket` the agent's live connection, revoking any
+        previous one. Returns the event that fires when this connection is
+        itself revoked."""
+        previous = self._connections.get(agent_id)
+        conn = _Connection(websocket=websocket)
+        self._connections[agent_id] = conn
+        if previous is not None:
+            previous.fail_pending()
+            previous.revoked.set()
+        return conn.revoked
 
-    def detach(self, agent_id: str) -> None:
-        conn = self._connections.pop(agent_id, None)
-        if conn is None:
-            return
-        for fut in conn.pending.values():
-            if not fut.done():
-                fut.set_exception(AgentOfflineError("agent disconnected"))
+    def detach(self, agent_id: str, websocket: WebSocket | None = None) -> bool:
+        """Removes the agent's live connection. With `websocket`, only if
+        that is still the live one: a reconnecting agent can be attached
+        again before its old connection finishes closing, and the old one's
+        cleanup must not take the new one down. Returns whether anything
+        was removed."""
+        conn = self._connections.get(agent_id)
+        if conn is None or (websocket is not None and conn.websocket is not websocket):
+            return False
+        del self._connections[agent_id]
+        conn.fail_pending()
+        return True
+
+    def revoke(self, agent_id: str) -> None:
+        """Forces the agent's live connection, if any, to close."""
+        conn = self._connections.get(agent_id)
+        if conn is not None:
+            conn.revoked.set()
 
     def is_connected(self, agent_id: str) -> bool:
         return agent_id in self._connections
