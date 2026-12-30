@@ -156,6 +156,14 @@ only ever asks the connected agent over `/ws/agent` and waits for a reply.
   a stale "live" status forever instead of a clear closed/disconnected
   state.
 
+- **Agent connection cleanup is per-connection, not per-agent.** A
+  reconnecting agent is often attached again before its old socket finishes
+  closing, so `mark_disconnected`/`registry.detach` must be given the
+  websocket and do nothing if a newer one took over; cleaning up by
+  `agent_id` alone used to knock the new connection offline. A new
+  connection revokes the previous one, and reissuing a token revokes the
+  live one (`_Connection.revoked`, which `ws_agent.py` waits on).
+
 - **Version is derived from git, not hand-bumped — and the agent's version
   is tracked separately from the server's.** `Dockerfile`'s `gitinfo` stage
   computes `<major from the nearest "vN" tag>.<commits since that

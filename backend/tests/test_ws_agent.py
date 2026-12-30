@@ -7,11 +7,15 @@ resolve/browse/start_tail *logic* without needing a real socket.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 
 def _fresh_app(tmp_path: Path):
@@ -106,3 +110,80 @@ def test_ws_agent_connect_and_hello_update_status(tmp_path: Path):
                 time.sleep(0.05)
             else:
                 raise AssertionError("agent was never marked offline after disconnect")
+
+
+def _login(client: TestClient) -> dict:
+    client.post("/api/auth/login", json={"email": "admin@example.com", "password": "test-admin-password"})
+    return {"X-CSRF-Token": client.cookies["csrf_token"]}
+
+
+def _expect_close(ws, code: int) -> None:
+    with pytest.raises(WebSocketDisconnect) as exc:
+        ws.receive_json()
+    assert exc.value.code == code
+
+
+def _wait_offline(client: TestClient, agent_id: str) -> None:
+    for _ in range(40):
+        if client.get(f"/api/agents/{agent_id}").json()["online"] is False:
+            return
+        time.sleep(0.05)
+    raise AssertionError("agent was never marked offline after disconnect")
+
+
+def test_old_connection_closing_does_not_take_down_its_replacement(tmp_path: Path):
+    app = _fresh_app(tmp_path)
+    with TestClient(app) as client:
+        agent_id, token = _enroll_agent(client, _login(client), "reconnecting-agent")
+        auth = {"authorization": f"Bearer {token}"}
+
+        with client.websocket_connect("/ws/agent", headers=auth) as old_ws:
+            with client.websocket_connect("/ws/agent", headers=auth) as new_ws:
+                _expect_close(old_ws, 4401)
+                time.sleep(0.2)
+
+                assert client.get(f"/api/agents/{agent_id}").json()["online"] is True
+                # The server can still reach the agent over the new socket.
+                with ThreadPoolExecutor(1) as pool:
+                    pending = pool.submit(client.get, f"/api/agents/{agent_id}/journal-units")
+                    request = new_ws.receive_json()
+                    assert request["type"] == "list_units"
+                    new_ws.send_json(
+                        {"type": "list_units_result", "req_id": request["req_id"], "units": ["x.service"]}
+                    )
+                    assert pending.result(timeout=5).json() == {"units": ["x.service"], "error": None}
+
+                # Finish the server-side cleanup before leaving the `with`
+                # block, see test_ws_agent_connect_and_hello_update_status.
+                new_ws.close()
+                _wait_offline(client, agent_id)
+
+
+def test_reissuing_token_closes_the_live_connection(tmp_path: Path):
+    app = _fresh_app(tmp_path)
+    with TestClient(app) as client:
+        headers = _login(client)
+        agent_id, token = _enroll_agent(client, headers, "leaked-token-agent")
+
+        with client.websocket_connect("/ws/agent", headers={"authorization": f"Bearer {token}"}) as ws:
+            assert client.post(f"/api/agents/{agent_id}/reissue-token", headers=headers).status_code == 200
+            _expect_close(ws, 4401)
+            _wait_offline(client, agent_id)
+
+
+async def test_replacing_a_connection_closes_its_tails_and_pending_requests(client):
+    from app.agents.registry import AgentOfflineError, get_agent_registry
+    from app.agents.service import attach_connection
+    from app.tailing.manager import get_tail_manager
+    from tests.fake_agent import attach_fake_agent
+
+    attach_fake_agent("a1", lambda m: {"lines": []} if m["type"] == "start_tail" else None)
+    session, _queue, _ = await get_tail_manager().subscribe("a1", "/var/log/x")
+    pending = asyncio.create_task(get_agent_registry().request("a1", {"type": "browse"}))
+    await asyncio.sleep(0)
+
+    attach_connection("a1", object())  # type: ignore[arg-type]
+
+    assert session.status == "closed"
+    with pytest.raises(AgentOfflineError):
+        await pending

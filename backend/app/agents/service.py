@@ -5,8 +5,10 @@ split tailing/manager.py already has from ws_logs.py.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 
+from fastapi import WebSocket
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.registry import get_agent_registry
@@ -42,14 +44,7 @@ async def reissue_token(db: AsyncSession, agent: Agent) -> str:
     agent.token_prefix = token_prefix(token)
     await db.commit()
 
-    registry = get_agent_registry()
-    if registry.is_connected(agent.id):
-        try:
-            await registry.send(agent.id, {"type": "error", "message": "token reissued — reconnect required"})
-        except Exception:
-            pass
-        # The connection is force-closed by ws_agent.py's caller once this
-        # returns; registry.detach() happens in its own disconnect handling.
+    get_agent_registry().revoke(agent.id)
     return token
 
 
@@ -66,15 +61,33 @@ async def mark_heartbeat(db: AsyncSession, agent: Agent, rtt_ms: float) -> None:
     await db.commit()
 
 
-async def mark_disconnected(db: AsyncSession, agent: Agent) -> None:
+def _close_sessions(agent_id: str) -> None:
+    for session in get_tail_manager().sessions_for_agent(agent_id):
+        session.receive_closed("agent_disconnected")
+
+
+def attach_connection(agent_id: str, websocket: WebSocket) -> asyncio.Event:
+    """Registers a new live connection. If it replaces an older one, that
+    one's tails are closed right away: the agent forgets them on reconnect,
+    so nothing would ever feed those sessions again."""
+    registry = get_agent_registry()
+    replacing = registry.is_connected(agent_id)
+    revoked = registry.attach(agent_id, websocket)
+    if replacing:
+        _close_sessions(agent_id)
+    return revoked
+
+
+async def mark_disconnected(db: AsyncSession, agent: Agent, websocket: WebSocket | None = None) -> None:
     """Called from ws_agent.py's finally block on any disconnect (clean
     close, ping timeout, or a raw dropped TCP connection all end up here).
     Every TailSession this agent owned is marked closed so subscribed
-    browsers see it immediately instead of hanging silently."""
+    browsers see it immediately instead of hanging silently. Does nothing
+    if `websocket` has already been replaced by a newer connection."""
+    if not get_agent_registry().detach(agent.id, websocket) and websocket is not None:
+        return
+    _close_sessions(agent.id)
+
     agent.connected_at = None
     agent.last_seen_at = datetime.now(timezone.utc)
     await db.commit()
-
-    get_agent_registry().detach(agent.id)
-    for session in get_tail_manager().sessions_for_agent(agent.id):
-        session.receive_closed("agent_disconnected")
